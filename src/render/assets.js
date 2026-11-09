@@ -2,9 +2,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { CHARACTER_MODELS, rotationForModelPath, stageAssets } from '../data/stages.js';
+import { CHARACTER_MODELS, CHARACTER_ROTATION_Y, rotationForModelPath, stageAssets } from '../data/stages.js';
 import { createLoadControl } from './loadControl.js';
 import { instantiateCharacter as buildCharacter } from './assets/characterInstance.js';
+import { rigFacingYaw, tagClipExtras } from './assets/rigFacing.js';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -138,8 +139,12 @@ function loadModel(path, prio = NOW) {
     const root = g.scene;
     root.traverse((o) => { if (o.isSkinnedMesh || o.isMesh) { o.frustumCulled = false; if (o.material) o.material.side = THREE.DoubleSide; } });
     if (!IN_PLACE_CLIPS.test(path)) pinRootMotion(root, g.animations);
+    tagClipExtras(g);
     const holder = new THREE.Group();
-    root.rotation.y = THREE.MathUtils.degToRad(rotationForModelPath(path));
+    // models on the shared table value are turned by what their skeleton says (the Duel rigs face +Z, not +X)
+    const tableYaw = rotationForModelPath(path);
+    const yaw = tableYaw === CHARACTER_ROTATION_Y ? rigFacingYaw(root) ?? tableYaw : tableYaw;
+    root.rotation.y = THREE.MathUtils.degToRad(yaw);
     holder.add(root);
     holder.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(holder, true);
