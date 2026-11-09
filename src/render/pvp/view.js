@@ -1,10 +1,14 @@
 // Free-arena view. Reuses the player model and the city floor. No new art.
 // SHOOTER-S3: the local player is drawn from the client's prediction, and its shots get a
 // cosmetic muzzle flash, tracer and camera recoil at once (fx.shots). Damage is never drawn here.
+// Both seats are animated from their drawn positions (bodyAnim.js); the camera is a chase camera, so the
+// local body is seen from behind like the opponent's.
 import * as THREE from 'three';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { TUNING } from '../../data/tuning.js';
 import { dirFromYawPitch } from '../../core/math.js';
 import { chaseCamera } from './aim.js';
+import { BODY_ANIMS, createBodyAnimator, loadBodyAnims } from './bodyAnim.js';
 
 export { chaseCamera };
 
@@ -102,8 +106,9 @@ export function createArenaView(canvas) {
     pad.position.y = 0.04;
     group.add(pad);
     scene.add(group);
-    return { group, capsule };
+    return { group, capsule, model: null, unit: 1, anim: null };
   });
+  let disposed = false, lastNow = null;
 
   // Predicted shots: a muzzle flash and a pool of tracer lines.
   const flash = new THREE.Mesh(
@@ -153,18 +158,28 @@ export function createArenaView(canvas) {
 
   const ready = loadPlayer().then((source) => {
     for (const body of bodies) {
-      const model = source.clone(true);
+      // SkeletonUtils.clone: Object3D.clone() leaves every copy bound to the source's skeleton, which is not in
+      // this scene, so both seats were drawn as one statue at the origin
+      const model = cloneSkinned(source);
       model.position.set(0, 0, 0);
       model.scale.setScalar(1);
       model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       const height = box.getSize(new THREE.Vector3()).y || 1;
-      model.scale.setScalar(1.8 / height);
+      body.unit = 1.8 / height;
+      model.scale.setScalar(body.unit);
+      model.rotation.y = Math.PI; // the rig faces +Z; a seat's forward is (-sin yaw, -cos yaw)
       model.updateMatrixWorld(true);
       model.position.y -= new THREE.Box3().setFromObject(model).min.y;
       body.group.add(model);
+      body.model = model;
       body.capsule.visible = false;
     }
+    // optional: fetched only now that an arena view exists; any failure leaves the bodies in their bind pose
+    return loadBodyAnims(asset(BODY_ANIMS)).then((clips) => {
+      if (!clips || disposed) return;
+      for (const body of bodies) body.anim = createBodyAnimator(body.model, clips, body.unit);
+    });
   }).catch(() => {});
 
   function resize() {
@@ -182,6 +197,10 @@ export function createArenaView(canvas) {
   function render(sample, seat, look = null, fx = null) {
     resize();
     const players = sample && sample.players;
+    // animation runs on the same clock the positions are sampled on (fx.now), so the stride matches what moves
+    const now = fx && Number.isFinite(fx.now) ? fx.now : performance.now();
+    const dt = lastNow == null ? 0 : Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
+    lastNow = now;
     for (let i = 0; i < 2; i++) {
       const p = players && players[i];
       const body = bodies[i].group;
@@ -189,6 +208,7 @@ export function createArenaView(canvas) {
       body.visible = !!p.alive || p.hp > 0;
       body.position.set(p.x, p.y, p.z);
       body.rotation.y = p.yaw;
+      if (bodies[i].anim && body.visible) bodies[i].anim.update(p, dt);
     }
     const me = players && players[seat] ? players[seat] : { x: 0, y: 0, z: 16, yaw: 0, pitch: 0 };
     if (look && players && players[seat]) bodies[seat].group.rotation.y = look.yaw;
@@ -201,6 +221,8 @@ export function createArenaView(canvas) {
   }
 
   function dispose() {
+    disposed = true;
+    for (const body of bodies) if (body.anim) { body.anim.dispose(); body.anim = null; }
     renderer.dispose();
     floor.geometry.dispose();
     ring.geometry.dispose();
