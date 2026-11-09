@@ -57,14 +57,16 @@ export function strideRate(speed, clipSpeed, fallbackSpeed, min = 0.6, max = 2.2
 
 // ---- death ----
 /**
- * A dying character collapses for `collapse` seconds (its `defeat` clip, start to end), then shrinks into the
- * floor for `out` seconds and is gone. The sim removes a dead enemy after two ticks, so the renderer keeps the body.
+ * A dying character collapses for `collapse` seconds (its `defeat` clip, played once and held on its last frame),
+ * then shrinks into the floor for `out` seconds and is gone. The sim removes a dead enemy after two ticks, so the
+ * renderer keeps the body. The 1.0 s one-shot `defeat` clips play at their authored speed; a longer clip (the
+ * Sproto Duel rigs' 3 s defeat) is squeezed so that it still ends inside the collapse.
  */
-export const DEATH = { enemy: { collapse: 0.9, out: 0.25 }, boss: { collapse: 1.5, out: 0.4 } };
-/** Explicit `defeat` clip time t seconds after death: the whole clip, squeezed or stretched into the collapse. */
-export const deathClipTime = (t, collapse, clipDuration) => clipDuration * clamp01(t / Math.max(1e-3, collapse));
-/** Mixer time scale that ends a `defeat` clip of clipDuration seconds exactly when the collapse does. */
-export const deathRate = (clipDuration, collapse) => clipDuration / Math.max(1e-3, collapse);
+export const DEATH = { enemy: { collapse: 1.0, out: 0.25 }, boss: { collapse: 1.5, out: 0.4 } };
+/** Playback rate of a `defeat` clip: its own speed when it fits in the collapse, faster when it is longer. */
+export const deathRate = (clipDuration, collapse) => Math.max(1, clipDuration / Math.max(1e-3, collapse));
+/** Explicit `defeat` clip time t seconds after death: from 0 at deathRate, then held on the last frame. */
+export const deathClipTime = (t, collapse, clipDuration) => Math.min(clipDuration, Math.max(0, t) * deathRate(clipDuration, collapse));
 /** Body scale factor: 1 through the collapse, then eased down to 0 over `out`. */
 export function deathScale(t, collapse, out) {
   const k = clamp01((t - collapse) / Math.max(1e-3, out));

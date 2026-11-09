@@ -34,6 +34,8 @@ export function createDragonRig(ch, def = {}) {
   ];
   const all = Object.values(bones);
   const bind = new Map(all.map((b) => [b, b.quaternion.clone()]));
+  // positions too: the mixer's idle/run under this rig carry small non-rest offsets that would otherwise stay on the bones
+  const bindPos = new Map(all.map((b) => [b, b.position.clone()]));
   // stride from the skeleton: measured shoulder-to-foot leg length; the stance sweep covers what the body
   // travels while a foot is planted (stepLen × duty), so the feet don't skate
   const DUTY = 0.77;
@@ -65,6 +67,7 @@ export function createDragonRig(ch, def = {}) {
       if (dt <= 0) return;
       time += dt;
       for (const [b, q] of bind) b.quaternion.copy(q);
+      for (const [b, p] of bindPos) b.position.copy(p);
       ch.root.updateMatrixWorld(true);
       ch.root.getWorldQuaternion(_rootQ);
       _up.set(0, 1, 0);

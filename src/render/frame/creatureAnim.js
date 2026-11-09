@@ -193,7 +193,12 @@ export function mountCreatureAnim(env) {
         const sh = u.shadow || u.groundShadow;
         if (sh) sh.position.y = 0.02 - (o.position.y - am.floor) / Math.max(0.05, o.scale.y);
         if (am.mode === 'mixer') u.char.update(fdt);
-        else { am.want.time = deathClipTime(am.t, am.collapse, u.clips.durations.defeat); u.clips.apply(fdt, am.want); }
+        else {
+          // root position tracks included (the layer plays every bone track of the clip; defeat is never pinned)
+          am.want.time = deathClipTime(am.t, am.collapse, u.clips.durations.defeat);
+          const w = u.clips.apply(fdt, am.want);
+          if (u.rig) u.char.root.position.y *= 1 - w; // let go of the procedural pelvis bob; the rig itself is not updated
+        }
         if (deathDone(am.t, am.collapse, am.out)) am.dying = false;
       }
       if (!am.dying) { corpses[i] = corpses[corpses.length - 1]; corpses.pop(); }

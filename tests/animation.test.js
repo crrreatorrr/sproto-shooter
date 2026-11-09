@@ -100,13 +100,15 @@ describe('strafing and back-pedalling (animSelect.js)', () => {
 });
 
 describe('death timing (animSelect.js)', () => {
-  it('the whole defeat clip plays inside the collapse, whatever its length', () => {
+  it('defeat plays once from 0 and is held: a 1 s clip at its authored speed, a longer one squeezed into the collapse', () => {
     const { collapse } = DEATH.enemy;
     expect(deathClipTime(0, collapse, 1)).toBe(0);
-    expect(deathClipTime(collapse / 2, collapse, 1)).toBeCloseTo(0.5, 9);
-    expect(deathClipTime(collapse, collapse, 1)).toBe(1);
-    expect(deathClipTime(collapse + 5, collapse, 1)).toBe(1); // held on the last frame
-    expect(deathClipTime(collapse, collapse, 3.033)).toBeCloseTo(3.033, 9); // the 3 s Tripo defeat is squeezed in
+    expect(deathClipTime(0.4, collapse, 1)).toBeCloseTo(0.4, 9); // the animators' 1.0 s one-shot: real time
+    expect(deathClipTime(1, collapse, 1)).toBe(1);
+    expect(deathClipTime(collapse + 5, collapse, 1)).toBe(1); // held on the last frame, never looped
+    expect(deathRate(1, DEATH.boss.collapse)).toBe(1); // a boss holds the last frame for the rest of its longer window
+    expect(deathClipTime(1.2, DEATH.boss.collapse, 1)).toBe(1);
+    expect(deathClipTime(collapse, collapse, 3.033)).toBeCloseTo(3.033, 9); // the 3 s Sproto Duel defeat is squeezed in
     expect(deathRate(3.033, collapse) * collapse).toBeCloseTo(3.033, 9); // mixer time scale that ends it on time
     let prev = -1;
     for (let t = 0; t < 2; t += 0.01) { const c = deathClipTime(t, collapse, 1); expect(c).toBeGreaterThanOrEqual(prev); prev = c; }
@@ -292,12 +294,34 @@ describe('clip layer polish (clipLayer.js)', () => {
   it('plays a defeat clip at an explicit time, and reset() hands the bones back in their rest pose', () => {
     const { layer, arm } = layerOf();
     expect(layer.has('defeat')).toBe(true);
-    for (let i = 0; i <= 60; i++) layer.apply(1 / 60, { clip: 'defeat', time: deathClipTime(i / 60, 0.9, layer.durations.defeat), blend: 0.06 });
+    for (let i = 0; i <= 80; i++) layer.apply(1 / 60, { clip: 'defeat', time: deathClipTime(i / 60, 1, layer.durations.defeat), blend: 0.06 });
     expect(arm.quaternion.angleTo(new THREE.Quaternion()) / DEG).toBeCloseTo(120, 0); // held on the last frame
     layer.reset();
     expect(arm.quaternion.angleTo(new THREE.Quaternion())).toBeLessThan(1e-6);
     layer.apply(1 / 60, { clip: 'stun', time: 1 });
     expect(arm.quaternion.angleTo(new THREE.Quaternion()) / DEG).toBeCloseTo(90, 3); // first pose after a reset: no blend from the corpse
+  });
+});
+
+describe('defeat keeps its root travel on clip-layer rigs (clipLayer.js)', () => {
+  it('both root bones of a rig follow their position tracks and stay where the clip ends', () => {
+    // Sproto Beast: Pelvis and Waist are separate roots and both travel in defeat; nothing may pin or drop them
+    const root = new THREE.Group(), pelvis = new THREE.Bone(), waist = new THREE.Bone();
+    pelvis.name = 'Pelvis'; waist.name = 'Waist'; pelvis.position.set(0, 0.5, 0); waist.position.set(0, 0.6, 0);
+    root.add(pelvis, waist);
+    const fall = (bone, from, to) => new THREE.VectorKeyframeTrack(`${bone}.position`, [0, 1], [...from, ...to]);
+    const roll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.2);
+    const defeat = new THREE.AnimationClip('defeat', 1, [fall('Pelvis', [0, 0.5, 0], [0.3, 0.1, -0.4]), fall('Waist', [0, 0.6, 0], [0.35, 0.15, -0.5]),
+      new THREE.QuaternionKeyframeTrack('Pelvis.quaternion', [0, 1], [0, 0, 0, 1, ...roll.toArray()])]);
+    const layer = createClipLayer({ root, clips: [defeat] });
+    for (let i = 0; i <= 90; i++) layer.apply(1 / 60, { clip: 'defeat', time: deathClipTime(i / 60, DEATH.boss.collapse, 1), blend: 0.06 });
+    expect(pelvis.position.distanceTo(new THREE.Vector3(0.3, 0.1, -0.4))).toBeLessThan(1e-3);
+    expect(waist.position.distanceTo(new THREE.Vector3(0.35, 0.15, -0.5))).toBeLessThan(1e-3);
+    expect(pelvis.quaternion.angleTo(roll)).toBeLessThan(1e-3); // the root's roll too
+    expect(layer.state.time).toBe(1); // held on the last frame
+    layer.reset(); // the pooled view's next owner starts from the rest pose
+    expect(pelvis.position.distanceTo(new THREE.Vector3(0, 0.5, 0))).toBeLessThan(1e-9);
+    expect(waist.position.distanceTo(new THREE.Vector3(0, 0.6, 0))).toBeLessThan(1e-9);
   });
 });
 
@@ -507,7 +531,7 @@ describe('enemy death is drawn by the renderer (frame/creatureAnim.js)', () => {
     expect(wants.every((w) => w.clip === 'defeat')).toBe(true);
     expect(wants[0].time).toBeCloseTo(deathClipTime(1 / 60, DEATH.enemy.collapse, 1), 6);
     expect(wants[29].time).toBeCloseTo(deathClipTime(30 / 60, DEATH.enemy.collapse, 1), 6);
-    for (let i = 1; i < wants.length; i++) expect(wants[i].time).toBeGreaterThan(wants[i - 1].time);
+    for (let i = 1; i < wants.length; i++) expect(wants[i].time - wants[i - 1].time).toBeCloseTo(1 / 60, 6); // authored speed
     // today's files have no defeat: fall back to vanishing
     const ctx2 = setup(), v2 = view(fakeChar([]));
     v2.obj.userData.clips = { has: () => false, durations: {}, apply: () => 0, reset() {} };
