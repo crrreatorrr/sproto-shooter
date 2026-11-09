@@ -40,8 +40,8 @@ export function mountCreatures(env) {
     let ch = null;
     if (def.model) ch = instantiateCharacter(def.model, enemyStage(e), def.height);
     if (ch) { g.add(ch.root); parts.char = ch; if (!def.clips) ch.play('idle'); }
+    else { const f = buildFallback(def.color, def.height, def.radius); g.add(f); Object.assign(parts, f.userData); } // capsule only while the model loads
     if (ch && def.clips) { parts.clips = createClipLayer(ch); parts.clipsOnly = !!parts.clips; } // every state is an authored clip
-    else { const f = buildFallback(def.color, def.height, def.radius); g.add(f); Object.assign(parts, f.userData); }
     if (e.type === 'bigObama') {
       const shield = new THREE.Mesh(G.box, MAT.shield); shield.scale.set(1.8, 1.9, 0.14); shield.position.set(0, 1.3, 1.0);
       const batt = new THREE.Mesh(G.box, MAT.weak); batt.scale.set(0.5, 0.6, 0.3); batt.position.set(0, 1.5, -0.95);
