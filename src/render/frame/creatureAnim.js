@@ -23,7 +23,7 @@ const MEGA_MAP = { intro: 'victory', transition: 'hit', chase: 'run', stunned: '
 const HEX_MAP = { intro: 'victory', transition: 'hit', drift: 'idle', ring: 'cast', fan: 'cast', spiral: 'cast', taxBolts: 'castBig', spiralRing: 'castBig', teleport: 'castBig' };
 
 const BODY_CLEAR = 0.45; // of its height: how far a lying body reaches from its hips
-const RIM_MARGIN = 0.12; // of its height (0.5 m at most): flesh around the bones, kept inside the arena rim
+const RIM_MARGIN = 0.22, RIM_MARGIN_MAX = 1.3; // of its height / m: mesh beyond the outermost bone (a robot's head, the mole's back), kept inside the arena rim
 const WALL_TOP = 0.8, WALL_BOTTOM = 1.0; // m: a campaign solid counts as a wall when it spans this band above the floor
 const _wp = new THREE.Vector3(), _fix = { x: 0, z: 0 };
 const yawOf = (g) => ((g.yaw || 0) * Math.PI) / 180;
@@ -201,10 +201,12 @@ export function mountCreatureAnim(env) {
     return (sec && sec.geometry) || null;
   };
   /**
-   * Shift the view so the falling body stays in the world. The limits are never tighter than where the body was
-   * when it died, so an enemy that died against (or inside) scenery is not shoved around.
-   *   wave / boss / sandbox: no bone goes past the arena rim (minus a margin for the flesh around the bones);
-   *   campaign: the root bone keeps the clearance a lying body needs from the section's walls.
+   * Shift the view so the falling body stays in the world, never with a jump: the limits start where the body was
+   * when it died.
+   *   wave / boss / sandbox: no bone ends past the arena rim less a margin for the mesh around the bones; a body
+   *     that was already past that line (a boss standing at the rim) is eased inside over the collapse;
+   *     campaign: the root bone keeps the clearance a lying body needs from the section's walls, or the room it
+   *     had if that was less (enemies are not held out of campaign scenery by the sim, so nothing is pushed out).
    */
   function contain(state, v, am) {
     if (!am.body) return;
@@ -217,8 +219,11 @@ export function mountCreatureAnim(env) {
         if (d > far) { far = d; fx = m[12]; fz = m[14]; }
       }
       far = Math.sqrt(far);
-      if (am.clear < 0) am.clear = Math.max(far, ARENA_R - Math.min(0.5, RIM_MARGIN * am.height)); // here: the farthest a bone may be
-      if (far > am.clear && far > 1e-4) { const k = (far - am.clear) / far; o.position.x -= fx * k; o.position.z -= fz * k; }
+      // the farthest a bone may be: the rim less the margin; a body that died beyond that is eased in while it falls
+      const rim = ARENA_R - Math.min(RIM_MARGIN_MAX, RIM_MARGIN * am.height);
+      if (am.clear < 0) am.clear = Math.max(far, rim);
+      const limit = rim + (am.clear - rim) * deathScale(am.t, 0, am.collapse); // 1 → 0 over the collapse, eased
+      if (far > limit && far > 1e-4) { const k = (far - limit) / far; o.position.x -= fx * k; o.position.z -= fz * k; }
       return;
     }
     am.body.getWorldPosition(_wp);

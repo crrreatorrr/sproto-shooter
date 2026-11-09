@@ -435,16 +435,24 @@ describe('a falling body stays in the world (animSelect.js, frame/creatureAnim.j
     expect(end.z).toBeCloseTo(-1.5 * (59 / 60), 1);
     expect(r.obj.position.z).toBe(0); // the view itself was not moved
   });
-  it('against the arena rim the view is eased back so no bone ends past it', () => {
+  it('against the arena rim the view is eased back so no bone ends past the rim less its margin', () => {
+    const margin = 0.22 * 2.2;
     const start = -(ARENA_R - 0.5); // the sim holds a robot its own radius (0.5) inside the rim; it faces the centre
-    const r = corpseRig(0, start), end = r.die({ time: 0, mode: 'waves' });
-    expect(Math.hypot(end.x, end.z)).toBeLessThanOrEqual(ARENA_R - 0.12 * 2.2 + 1e-6); // rim minus the margin for its flesh
-    expect(r.obj.position.z).toBeGreaterThan(start + 1); // the view moved inward by about the clip's travel
+    const r = corpseRig(0, start);
+    const end = r.die({ time: 0, mode: 'waves' });
+    expect(Math.hypot(end.x, end.z)).toBeLessThanOrEqual(ARENA_R - margin + 1e-6);
+    expect(r.obj.position.z).toBeGreaterThan(start + 1.4); // the view moved inward by about the clip's travel
     expect(Math.abs(r.obj.position.x)).toBeLessThan(1e-9); // straight back along the radius
-    // an enemy that somehow died outside the rim is not dragged back in: the limit is never tighter than its start
-    const r2 = corpseRig(0, ARENA_R + 3), end2 = r2.die({ time: 0, mode: 'waves' });
-    expect(r2.obj.position.z).toBe(ARENA_R + 3);
-    expect(end2.z).toBeLessThan(ARENA_R + 3); // it fell toward the centre, untouched
+    // a body already past the line when it died is brought in gradually, not in one step
+    const r2 = corpseRig(0, -(ARENA_R + 1));
+    const state = { time: 0, mode: 'waves' }, steps = [];
+    const hook = r2.obj.position; let last = hook.z;
+    const orig = r2.hips.updateMatrixWorld.bind(r2.hips);
+    r2.hips.updateMatrixWorld = (f) => { orig(f); if (hook.z !== last) { steps.push(Math.abs(hook.z - last)); last = hook.z; } };
+    const end2 = r2.die(state);
+    expect(Math.hypot(end2.x, end2.z)).toBeLessThanOrEqual(ARENA_R - margin + 1e-6);
+    expect(steps.length).toBeGreaterThan(20);
+    expect(Math.max(...steps)).toBeLessThan(0.15); // ~3 m over a second, never a pop
   });
   it('in a campaign section the root keeps a body length from a wall, unless it died closer than that', () => {
     const level = (id) => ({ time: 0, mode: 'campaign', level: { id, section: getLevelRuntime(id).sections[0].id } });
