@@ -11,7 +11,7 @@ import { createClipBlender } from '../assets/clipBlender.js';
 import { tagClipExtras } from '../assets/rigFacing.js';
 import { gaitFor, jumpPhase, smoothRate, strideRate } from '../animSelect.js';
 
-/** Same mixamorig bones as models/characters/sproto_player.glb. Clips: idle, walk, run, and jump when it lands. */
+/** Same mixamorig bones as models/characters/sproto_player.glb. Clips: idle, walk, run, jump (optional). */
 export const BODY_ANIMS = 'models/characters/sproto_player_anims.glb';
 
 const LOCO = { walk: 1, run: 1 };
@@ -21,6 +21,9 @@ const AIRBORNE_ABOVE = 0.08; // m off the arena floor (y = 0)
 const JUMP_APEX = (TUNING.jumpVel * TUNING.jumpVel) / (2 * TUNING.gravity);
 const SPEED_HALF_LIFE = 0.07; // s: the drawn positions are interpolated snapshots, so their frame-to-frame speed is noisy
 const TELEPORT = 4; // m in one frame: a respawn, not a sprint
+// The jump clip is an air pose to scrub, authored with take-off at 15%, the apex at 50% and the fall at 85% of its
+// length; what lies outside that span (crouch, landing) is never shown from height alone.
+export const JUMP_AIR = { from: 0.15, to: 0.85 };
 
 let animsPromise = null;
 /** Resolves to { idle, walk?, run?, jump? } (AnimationClips, with groundSpeed where the file gives one) or null. */
@@ -70,7 +73,7 @@ export function createBodyAnimator(model, clips, scale = 1) {
       if (p.y > AIRBORNE_ABOVE && blend.has('jump')) {
         // a pose scrubbed from the height, so the body is at the apex of the clip when it is at the apex of the jump
         blend.play('jump', AIR);
-        blend.seek(jumpPhase(p.y, mem.rising, JUMP_APEX) * blend.duration('jump'));
+        blend.seek((JUMP_AIR.from + (JUMP_AIR.to - JUMP_AIR.from) * jumpPhase(p.y, mem.rising, JUMP_APEX)) * blend.duration('jump'));
       } else {
         const gait = gaitFor(mem, mem.speed, blend.has('run'));
         if (gait === 'idle') blend.play('idle', IDLE);

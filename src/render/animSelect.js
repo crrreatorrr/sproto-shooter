@@ -100,3 +100,25 @@ export function gaitFor(mem, speed, canRun = true) {
   mem.running = mem.moving && canRun && latch(!!mem.running, speed, GAIT.runOn, GAIT.runOff);
   return !mem.moving ? 'idle' : mem.running ? 'run' : 'walk';
 }
+
+// ---- keeping a falling body out of the scenery (a defeat clip moves the root; the sim no longer owns the enemy) ----
+/** Gap between a point and the footprint of a box (centre cx, cz; half sizes hx, hz; turned by yaw rad): <= 0 inside. */
+export function boxGap(x, z, cx, cz, hx, hz, yaw = 0) {
+  const c = Math.cos(yaw), s = Math.sin(yaw), dx = x - cx, dz = z - cz;
+  const qx = Math.abs(dx * c - dz * s) - hx, qz = Math.abs(dx * s + dz * c) - hz;
+  return qx > 0 || qz > 0 ? Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) : Math.max(qx, qz);
+}
+/**
+ * A point (x, z) with clearance r pushed out of such a box along the side it is least deep into.
+ * Writes out.x / out.z and returns true when it had to move.
+ */
+export function outsideBox(x, z, r, cx, cz, hx, hz, yaw, out) {
+  const c = Math.cos(yaw), s = Math.sin(yaw), dx = x - cx, dz = z - cz;
+  let lx = dx * c - dz * s, lz = dx * s + dz * c;
+  const px = hx + r - Math.abs(lx), pz = hz + r - Math.abs(lz);
+  out.x = x; out.z = z;
+  if (px <= 0 || pz <= 0) return false;
+  if (px < pz) lx = Math.sign(lx || 1) * (hx + r); else lz = Math.sign(lz || 1) * (hz + r);
+  out.x = cx + lx * c + lz * s; out.z = cz - lx * s + lz * c;
+  return true;
+}

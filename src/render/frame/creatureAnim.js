@@ -5,9 +5,13 @@
 //   clip layer   robots and clip-only bosses (clipLayer.js + bossClips.js), also over the procedural boss rigs
 //
 // Nothing here writes sim state. Each view carries a small memory object (userData.am) for hysteresis and death.
+import * as THREE from 'three';
 import { BOSSES, ENEMIES as ENEMY_DEFS } from '../../data/enemies.js';
+import { ARENA_R } from '../../data/tuning.js';
+import { getLevelRuntime } from '../../sim/level/runtime.js';
 import { bossClipWant, enemyClipWant, duelBossWant, burstClipTime, castRelease, strikeClipTime, BLEND } from '../bossClips.js';
-import { latch, locoSector, locoClip, strideRate, velForward, velRight, DEATH, deathClipTime, deathRate, deathScale, deathDone, corpseY } from '../animSelect.js';
+import { latch, locoSector, locoClip, strideRate, velForward, velRight, DEATH, deathClipTime, deathRate, deathScale, deathDone, corpseY,
+  boxGap, outsideBox } from '../animSelect.js';
 
 // play() options are constants: nothing is allocated per frame
 const LOCO = { fade: 0.2, sync: true }, IDLE = { fade: 0.25 }, STUN = { fade: 0.1 }, PINNED = { fade: 0.1 }, HOVER = { fade: 0.2, speed: 0.8 }, BOSS = { fade: 0.3 };
@@ -18,7 +22,13 @@ const CHARGE_RUN_AT = 0.65; // s into Mega Tinubu's charge: start blending to th
 const MEGA_MAP = { intro: 'victory', transition: 'hit', chase: 'run', stunned: 'stun', slam: 'jump', volley: 'castBig', summon: 'victory', melee: 'castBig', missiles: 'cast' };
 const HEX_MAP = { intro: 'victory', transition: 'hit', drift: 'idle', ring: 'cast', fan: 'cast', spiral: 'cast', taxBolts: 'castBig', spiralRing: 'castBig', teleport: 'castBig' };
 
-const newMem = () => ({ eid: null, boss: false, moving: false, sector: null, castT: 0, castTail: 0, firing: false, sc: 0,
+const BODY_CLEAR = 0.45; // of its height: how far a lying body reaches from its hips
+const RIM_MARGIN = 0.12; // of its height (0.5 m at most): flesh around the bones, kept inside the arena rim
+const WALL_TOP = 0.8, WALL_BOTTOM = 1.0; // m: a campaign solid counts as a wall when it spans this band above the floor
+const _wp = new THREE.Vector3(), _fix = { x: 0, z: 0 };
+const yawOf = (g) => ((g.yaw || 0) * Math.PI) / 180;
+
+const newMem = () => ({ eid: null, boss: false, height: 1, body: null, bones: [], clear: -1, moving: false, sector: null, castT: 0, castTail: 0, firing: false, sc: 0,
   dead: false, dying: false, t: 0, collapse: 0, out: 0, mode: null, y0: 0, floor: 0, scale0: 1, want: { clip: 'defeat', time: 0, blend: BLEND.attack } });
 
 export function mountCreatureAnim(env) {
@@ -139,7 +149,7 @@ export function mountCreatureAnim(env) {
 
   function resetFor(e, v, am) {
     const u = v.obj.userData;
-    am.eid = e.id; am.boss = !!e.boss; am.moving = false; am.sector = null; am.castT = 0; am.castTail = 0; am.firing = false; am.sc = 0;
+    am.eid = e.id; am.boss = !!e.boss; am.height = (e.height || 1) * (e.boss ? 1 : e.scale || 1); am.moving = false; am.sector = null; am.castT = 0; am.castTail = 0; am.firing = false; am.sc = 0;
     am.dead = false; am.dying = false;
     attacks.delete(e.id);
     setMarkers(v, true);
@@ -155,6 +165,8 @@ export function mountCreatureAnim(env) {
     const T = am.boss ? DEATH.boss : DEATH.enemy;
     am.dying = true; am.t = 0; am.collapse = T.collapse; am.out = T.out; am.mode = mode;
     am.y0 = o.position.y; am.floor = u.holder ? -u.holder.position.y : 0; am.scale0 = am.sc;
+    am.body = null; am.bones.length = 0; am.clear = -1; // the limit is set on the first frame of the death (contain)
+    ch.root.traverse((b) => { if (!b.isBone) return; am.bones.push(b); if (!am.body && !(b.parent && b.parent.isBone)) am.body = b; });
     o.rotation.z = 0; // no stagger wobble or stun sway on a body
     setMarkers(v, false);
     if (u.belly) u.belly.visible = false;
@@ -180,6 +192,54 @@ export function mountCreatureAnim(env) {
     return true;
   }
 
+  // ---------- a defeat clip moves the root (robots fall 0.7 of their height backwards): keep the body in the world ----------
+  const wallOf = (g) => (g.kind === 'box' ? g.at[1] + g.size[1] / 2 >= WALL_TOP && g.at[1] - g.size[1] / 2 <= WALL_BOTTOM
+    : g.kind === 'cylinder' ? g.at[1] + g.h >= WALL_TOP && g.at[1] <= WALL_BOTTOM : false);
+  const solidsOf = (state) => {
+    if (state.mode !== 'campaign' || !state.level) return null;
+    const sec = getLevelRuntime(state.level.id).sectionById[state.level.section];
+    return (sec && sec.geometry) || null;
+  };
+  /**
+   * Shift the view so the falling body stays in the world. The limits are never tighter than where the body was
+   * when it died, so an enemy that died against (or inside) scenery is not shoved around.
+   *   wave / boss / sandbox: no bone goes past the arena rim (minus a margin for the flesh around the bones);
+   *   campaign: the root bone keeps the clearance a lying body needs from the section's walls.
+   */
+  function contain(state, v, am) {
+    if (!am.body) return;
+    const o = v.obj, solids = solidsOf(state);
+    if (!solids) {
+      o.updateMatrixWorld(true);
+      let far = 0, fx = 0, fz = 0;
+      for (let i = 0; i < am.bones.length; i++) {
+        const m = am.bones[i].matrixWorld.elements, d = m[12] * m[12] + m[14] * m[14];
+        if (d > far) { far = d; fx = m[12]; fz = m[14]; }
+      }
+      far = Math.sqrt(far);
+      if (am.clear < 0) am.clear = Math.max(far, ARENA_R - Math.min(0.5, RIM_MARGIN * am.height)); // here: the farthest a bone may be
+      if (far > am.clear && far > 1e-4) { const k = (far - am.clear) / far; o.position.x -= fx * k; o.position.z -= fz * k; }
+      return;
+    }
+    am.body.getWorldPosition(_wp);
+    if (am.clear < 0) { // first frame: how much room does the root have?
+      let room = Infinity;
+      for (const g of solids) {
+        if (!wallOf(g)) continue;
+        room = Math.min(room, g.kind === 'box' ? boxGap(_wp.x, _wp.z, g.at[0], g.at[2], g.size[0] / 2, g.size[2] / 2, yawOf(g)) : Math.hypot(_wp.x - g.at[0], _wp.z - g.at[2]) - g.r);
+      }
+      am.clear = room <= 0.05 ? 0 : Math.min(room, BODY_CLEAR * am.height);
+    }
+    if (am.clear <= 0) return;
+    let x = _wp.x, z = _wp.z;
+    for (const g of solids) {
+      if (!wallOf(g)) continue;
+      if (g.kind === 'box') { if (outsideBox(x, z, am.clear, g.at[0], g.at[2], g.size[0] / 2, g.size[2] / 2, yawOf(g), _fix)) { x = _fix.x; z = _fix.z; } }
+      else { const d = Math.hypot(x - g.at[0], z - g.at[2]), min = g.r + am.clear; if (d < min && d > 1e-4) { x = g.at[0] + ((x - g.at[0]) / d) * min; z = g.at[2] + ((z - g.at[2]) / d) * min; } }
+    }
+    o.position.x += x - _wp.x; o.position.z += z - _wp.z;
+  }
+
   /** Once a frame, after the view registry has released what it no longer sees (that is where `lingering` runs). */
   function updateCorpses(state, fdt) {
     if (state.time < lastTime) for (const v of corpses) v.obj.userData.am.dying = false; // a new run: no bodies carry over
@@ -199,6 +259,7 @@ export function mountCreatureAnim(env) {
           const w = u.clips.apply(fdt, am.want);
           if (u.rig) u.char.root.position.y *= 1 - w; // let go of the procedural pelvis bob; the rig itself is not updated
         }
+        contain(state, v, am);
         if (deathDone(am.t, am.collapse, am.out)) am.dying = false;
       }
       if (!am.dying) { corpses[i] = corpses[corpses.length - 1]; corpses.pop(); }

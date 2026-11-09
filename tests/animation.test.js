@@ -2,18 +2,19 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { latch, smoothRate, locoSector, locoClip, strideRate, velForward, velRight, SECTOR_MARGIN,
-  DEATH, deathClipTime, deathRate, deathScale, deathDone, corpseY, gaitFor, GAIT, jumpPhase } from '../src/render/animSelect.js';
+  DEATH, deathClipTime, deathRate, deathScale, deathDone, corpseY, gaitFor, GAIT, jumpPhase, boxGap, outsideBox } from '../src/render/animSelect.js';
 import { createClipBlender } from '../src/render/assets/clipBlender.js';
 import { rigFacingYaw, tagClipExtras } from '../src/render/assets/rigFacing.js';
 import { createClipLayer } from '../src/render/clipLayer.js';
-import { enemyClipWant, bossClipWant, duelBossWant, burstClipTime, strikeClipTime, castRelease, DUEL } from '../src/render/bossClips.js';
+import { enemyClipWant, bossClipWant, duelBossWant, burstClipTime, strikeClipTime, castRelease, DUEL, ENEMY_CLIPS } from '../src/render/bossClips.js';
 import { mountCreatureAnim } from '../src/render/frame/creatureAnim.js';
-import { createBodyAnimator } from '../src/render/pvp/bodyAnim.js';
+import { createBodyAnimator, JUMP_AIR } from '../src/render/pvp/bodyAnim.js';
 import { createViewRegistry } from '../src/render/views/ViewRegistry.js';
+import { getLevelRuntime } from '../src/sim/level/runtime.js';
 import { createGameState, createEnemy, createBoss } from '../src/sim/state.js';
 import { BOSSES, ENEMIES } from '../src/data/enemies.js';
 import { DUEL_BOSS_LIST } from '../src/data/duelBosses.js';
-import { TUNING } from '../src/data/tuning.js';
+import { TUNING, ARENA_R } from '../src/data/tuning.js';
 import { run, cmd } from './helpers.js';
 
 const DEG = Math.PI / 180;
@@ -383,6 +384,88 @@ describe('clip choice with memory (bossClips.js)', () => {
   });
 });
 
+describe('robot stride constants (bossClips.js)', () => {
+  it('Shooter Bot run matches its clip: planted toe 1.341 units/s on a 0.9313 rest height', () => {
+    expect(ENEMY_CLIPS.robotShooter.run).toBeCloseTo(1.3411 / 0.9313, 1); // 1.44 (was 1.564: feet 8.5% slow)
+    expect(ENEMY_CLIPS.robotLaser.run).toBeCloseTo(2.0857 / 0.9785, 1); // 2.13, unchanged
+    const def = ENEMIES.robotShooter, h = def.height;
+    const w = enemyClipWant({ type: 'robotShooter', state: 'chase', ai: {}, def, speed: ENEMY_CLIPS.robotShooter.run * h, fitHeight: h, durations: { run: 0.6, idle: 4 } });
+    expect(w).toMatchObject({ clip: 'run' });
+    expect(w.rate).toBeCloseTo(1, 9); // moving at the clip's own speed: rate 1
+  });
+});
+
+describe('a falling body stays in the world (animSelect.js, frame/creatureAnim.js)', () => {
+  it('box: gap and push-out respect the box footprint, also when it is turned', () => {
+    const out = {};
+    expect(boxGap(3, 0, 0, 0, 1, 2)).toBeCloseTo(2, 9);
+    expect(boxGap(0.5, 0, 0, 0, 1, 2)).toBeLessThan(0); // inside
+    expect(boxGap(2, 3, 0, 0, 1, 2)).toBeCloseTo(Math.SQRT2, 9); // off a corner
+    expect(outsideBox(3, 0, 0.5, 0, 0, 1, 2, 0, out)).toBe(false);
+    expect(outsideBox(1.2, 0.3, 0.5, 0, 0, 1, 2, 0, out)).toBe(true);
+    expect(out.x).toBeCloseTo(1.5, 9); expect(out.z).toBeCloseTo(0.3, 9); // out through the nearest face, sliding along it
+    // the same wall turned a quarter: its long side now runs along x
+    expect(boxGap(0, 3, 0, 0, 1, 2, Math.PI / 2)).toBeCloseTo(2, 9);
+    expect(outsideBox(0.3, 1.2, 0.5, 0, 0, 1, 2, Math.PI / 2, out)).toBe(true);
+    expect(out.z).toBeCloseTo(1.5, 6); expect(out.x).toBeCloseTo(0.3, 6);
+    expect(boxGap(out.x, out.z, 0, 0, 1, 2, Math.PI / 2)).toBeCloseTo(0.5, 6);
+  });
+  // a view whose `defeat` drags the root bone 1.5 m along -Z of the view (a robot falling onto its back)
+  const corpseRig = (x, z) => {
+    const handlers = {}, env = { bus: { on: (n, fn) => { handlers[n] = fn; } } };
+    mountCreatureAnim(env);
+    const obj = new THREE.Group(), inner = new THREE.Group(), hips = new THREE.Bone();
+    obj.position.set(x, 0, z); obj.add(inner); inner.add(hips);
+    const ch = { model: 'x', root: inner, has: (k) => k === 'defeat', duration: () => 1, play() {}, seek() {}, setSpeed() {}, reset() {}, setTint() {}, groundSpeed: () => 0,
+      update: (dt) => { hips.position.z = Math.max(-1.5, hips.position.z - 1.5 * dt); } };
+    obj.userData = { char: ch, eyes: [] };
+    const reg = createViewRegistry({ add() {}, remove() {} }), v = { obj };
+    const die = (state) => {
+      const e = { id: 1, dead: false, height: 2.2, scale: 1 };
+      const tick = (list) => { for (const en of list) { const got = reg.sync(en.id, () => v, 'k'); if (!env.creatureDead(en, got)) { obj.scale.setScalar(1); obj.userData.am.sc = 1; } } reg.endFrame(); env.updateCorpses(state, 1 / 60); state.time += 1 / 60; };
+      tick([e]); e.dead = true;
+      for (let i = 0; i < 60; i++) tick(i < 2 ? [e] : []);
+      obj.updateMatrixWorld(true);
+      return hips.getWorldPosition(new THREE.Vector3());
+    };
+    return { obj, hips, die };
+  };
+  it('in the open the body falls where the clip puts it', () => {
+    const r = corpseRig(0, 0), end = r.die({ time: 0, mode: 'waves' });
+    expect(end.z).toBeCloseTo(-1.5 * (59 / 60), 1);
+    expect(r.obj.position.z).toBe(0); // the view itself was not moved
+  });
+  it('against the arena rim the view is eased back so no bone ends past it', () => {
+    const start = -(ARENA_R - 0.5); // the sim holds a robot its own radius (0.5) inside the rim; it faces the centre
+    const r = corpseRig(0, start), end = r.die({ time: 0, mode: 'waves' });
+    expect(Math.hypot(end.x, end.z)).toBeLessThanOrEqual(ARENA_R - 0.12 * 2.2 + 1e-6); // rim minus the margin for its flesh
+    expect(r.obj.position.z).toBeGreaterThan(start + 1); // the view moved inward by about the clip's travel
+    expect(Math.abs(r.obj.position.x)).toBeLessThan(1e-9); // straight back along the radius
+    // an enemy that somehow died outside the rim is not dragged back in: the limit is never tighter than its start
+    const r2 = corpseRig(0, ARENA_R + 3), end2 = r2.die({ time: 0, mode: 'waves' });
+    expect(r2.obj.position.z).toBe(ARENA_R + 3);
+    expect(end2.z).toBeLessThan(ARENA_R + 3); // it fell toward the centre, untouched
+  });
+  it('in a campaign section the root keeps a body length from a wall, unless it died closer than that', () => {
+    const level = (id) => ({ time: 0, mode: 'campaign', level: { id, section: getLevelRuntime(id).sections[0].id } });
+    const st = level('L01');
+    const sec = getLevelRuntime('L01').sectionById[st.level.section];
+    const isWall = (g) => g.kind === 'box' && g.at[1] + g.size[1] / 2 >= 0.8 && g.at[1] - g.size[1] / 2 <= 1;
+    const wall = sec.geometry.find((g) => isWall(g) && !g.yaw && g.size[0] > 2);
+    expect(wall).toBeTruthy();
+    // 1.2 m in front of the wall, back turned to it: the clip drags the root 1.5 m into it (the rig falls along -Z)
+    const z0 = wall.at[2] + wall.size[2] / 2 + 1.2;
+    const crowded = sec.geometry.some((g) => g !== wall && isWall(g) && boxGap(wall.at[0], z0, g.at[0], g.at[2], g.size[0] / 2, g.size[2] / 2, ((g.yaw || 0) * Math.PI) / 180) < 2.5);
+    expect(crowded).toBe(false); // the shipped L01 corridor: one wall here, the other 21 m away
+    const r = corpseRig(wall.at[0], z0), end = r.die(st);
+    expect(boxGap(end.x, end.z, wall.at[0], wall.at[2], wall.size[0] / 2, wall.size[2] / 2)).toBeGreaterThanOrEqual(0.45 * 2.2 - 0.06); // a body length, as measured on the first frames
+    expect(r.obj.position.z).toBeGreaterThan(z0 + 1); // the view backed off instead of the body entering the wall
+    // died with its back already against the wall: it is not pushed away, but it does not sink further in either
+    const r2 = corpseRig(wall.at[0], wall.at[2] + wall.size[2] / 2 + 0.3), end2 = r2.die(st);
+    expect(boxGap(end2.x, end2.z, wall.at[0], wall.at[2], wall.size[0] / 2, wall.size[2] / 2)).toBeGreaterThan(0.2);
+  });
+});
+
 describe('campaign duel bosses play their own clips (bossClips.js duelBossWant)', () => {
   const has = () => true, duration = (k) => ({ cast: 0.9, castBig: 1.3, victory: 1.87, jump: 0.57 })[k];
   const want = (atk, attack, extra = {}) => duelBossWant({ atk, every: 1.6, attack, model: 'sahil', has, duration, ...extra });
@@ -624,11 +707,17 @@ describe('Free 1v1 bodies (pvp/bodyAnim.js)', () => {
     a.update(p, 1 / 60);
     p.y = apex * 0.75; a.update(p, 1 / 60); // rising
     expect(a.current()).toBe('jump');
-    expect(a.time('jump')).toBeCloseTo(0.25 * 0.6, 6);
+    // the clip's air span is 15% (take-off) .. 50% (apex) .. 85% (fall); height scrubs inside it
+    expect(JUMP_AIR).toEqual({ from: 0.15, to: 0.85 });
+    const at = (phase) => (0.15 + 0.7 * phase) * 0.6;
+    expect(a.time('jump')).toBeCloseTo(at(0.25), 6);
     p.y = apex; a.update(p, 1 / 60);
-    expect(a.time('jump')).toBeCloseTo(0.5 * 0.6, 6);
+    expect(a.time('jump')).toBeCloseTo(0.5 * 0.6, 6); // apex pose at the apex
     p.y = apex * 0.75; a.update(p, 1 / 60); // falling
-    expect(a.time('jump')).toBeCloseTo(0.75 * 0.6, 6);
+    expect(a.time('jump')).toBeCloseTo(at(0.75), 6);
+    p.y = 0.1; a.update(p, 1 / 60); // about to land: never past the fall pose into the landing frames
+    expect(a.time('jump')).toBeLessThanOrEqual(0.85 * 0.6 + 1e-9);
+    expect(a.time('jump')).toBeGreaterThan(0.8 * 0.6);
     p.y = 0; a.update(p, 1 / 60);
     expect(a.current()).toBe('idle');
   });

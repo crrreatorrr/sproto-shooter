@@ -61,7 +61,8 @@ export const BOSS_CLIPS = {
 export const ENEMY_CLIPS = {
   // run: ground speed per metre of model height; release = the clip time of the first shot
   robotLaser: { run: 2.137, cast: { clip: 'cast', release: 15 / 30 } },
-  robotShooter: { run: 1.564, cast: { clip: 'cast', release: 14 / 30 }, special: { clip: 'cast_big', release: 30 / 30 } },
+  // run 1.44: planted toe 1.341 units/s on a 0.9313 rest height (0.6 s cycle); 1.564 over-read it by 8.5%, so the feet ran slow and slid
+  robotShooter: { run: 1.44, cast: { clip: 'cast', release: 14 / 30 }, special: { clip: 'cast_big', release: 30 / 30 } },
 };
 
 /** Time in a gun's firing clip: the wind-up maps onto [0, release], then shots follow at the gun's own gap. */
