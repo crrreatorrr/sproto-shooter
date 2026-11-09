@@ -37,6 +37,7 @@ export function mountCreatures(env) {
     const def = ENEMY_DEFS[e.type];
     const g = new THREE.Group();
     const parts = { eyes: [] };
+    const hide = parts.deathHide = []; // gameplay markers that would float over a falling body
     let ch = null;
     if (def.model) ch = instantiateCharacter(def.model, enemyStage(e), def.height);
     if (ch) { g.add(ch.root); parts.char = ch; if (!def.clips) ch.play('idle'); }
@@ -45,7 +46,7 @@ export function mountCreatures(env) {
     if (e.type === 'bigObama') {
       const shield = new THREE.Mesh(G.box, MAT.shield); shield.scale.set(1.8, 1.9, 0.14); shield.position.set(0, 1.3, 1.0);
       const batt = new THREE.Mesh(G.box, MAT.weak); batt.scale.set(0.5, 0.6, 0.3); batt.position.set(0, 1.5, -0.95);
-      g.add(shield, batt); parts.weak = batt;
+      g.add(shield, batt); parts.weak = batt; hide.push(shield, batt);
     }
     if (def.flying) {
       // propeller beanie: the wacky reason it can fly
@@ -53,7 +54,7 @@ export function mountCreatures(env) {
       const prop = new THREE.Group();
       for (const r of [0, Math.PI / 2]) { const blade = new THREE.Mesh(G.box, M(0xffd166)); blade.scale.set(0.7, 0.02, 0.09); blade.rotation.y = r; prop.add(blade); }
       prop.position.y = def.height + 0.16;
-      g.add(cap, prop); parts.prop = prop;
+      g.add(cap, prop); parts.prop = prop; hide.push(cap, prop);
     }
     if (e.type === 'dummy') {
       const head = new THREE.Mesh(G.sphere, MAT.weak); head.scale.setScalar(0.3); head.position.y = 1.85; g.add(head); parts.weak = head;
@@ -62,7 +63,7 @@ export function mountCreatures(env) {
       const crown = new THREE.Mesh(G.cone, MAT.crown); crown.scale.set(0.25, 0.3, 0.25);
       crown.position.y = def.height + 0.4;
       g.add(crown);
-      parts.crown = crown;
+      parts.crown = crown; hide.push(crown);
     }
     const sh = blob(def.radius * 1.3); g.add(sh); parts.shadow = sh;
     g.userData = parts;
@@ -91,7 +92,10 @@ export function mountCreatures(env) {
       const belly = new THREE.Mesh(G.sphere, E(0xff3b3b)); belly.scale.setScalar(hb ? hb.r * 1.1 : 0.55);
       if (hb) belly.position.set(hb.x || 0, hb.y, hb.z || 0); belly.visible = false;
       g.add(belly, blob(def.radius * 1.3)); parts.belly = belly;
-      if (ch && def.rig === 'humanoid') parts.rig = createHumanoidRig(ch, def); // skeleton animated in code
+      // campaign duel bosses are Sproto Duel rigs that ship their own clips: they play those (creatureAnim.js)
+      // instead of the code-driven skeleton, which is for the rigs that came without any (Blue Monster, Sproto Beast)
+      parts.duel = !!(ch && def.campaign && ch.has('idle') && ch.has('run'));
+      if (ch && def.rig === 'humanoid' && !parts.duel) parts.rig = createHumanoidRig(ch, def); // skeleton animated in code
     } else if (e.type === 'dragon') {
       holder.rotation.y = Math.PI; // this model's head is at Tripo -X, the opposite of the other characters
       parts.groundShadow = blob(3.4); g.add(parts.groundShadow); // stays on the ground while it flies

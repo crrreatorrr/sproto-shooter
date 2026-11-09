@@ -4,11 +4,13 @@ import { BOSSES, ENEMIES as ENEMY_DEFS } from '../../data/enemies.js';
 import { zoomFovFor } from '../../data/guns.js';
 import { stageFor } from '../../data/stages.js';
 import { worldHitboxes } from '../../sim/collision.js';
-import { bossClipWant, enemyClipWant } from '../bossClips.js';
 import { createClock } from '../core/clock.js';
 import { assetsVersion } from '../assets.js';
+import { mountCreatureAnim } from './creatureAnim.js';
 
 export function mountPresent(env) {
+  mountCreatureAnim(env);
+  const { animateCreature, creatureDead, updateCorpses } = env;
   const { AMMO_COL, CONF_N, G, GUN_MODEL_LEN, PK, PK_COL, RES_COL, TRACER_N, VM_LAYER, VM_POSE, addTracer, applyStage, arenaBits, beginGpu, booms, boxView, boxViews, buildAlly, buildBoss, buildEnemy, buildGunMesh, buildGunModel, buildGunPickup, buildHazard, camera, cl, confetti, cp, cr, cv, disposeTree, dummy, endGpu, ensureProjectileModel, feel, flashLight, fp, inst, lerp, levelView, muzzleFlash, pollGpu, releaseUnseen, reloadHands, reloadOffsets, renderer, requestNeeds, scene, setVmLayer, syncView, tracerGeo, tracerPos, tracers, updateBeams, viewKey, vm, vmRoot, warmColliders } = env;
   let vmGun = null, vmGunKey = null;
   let needsT = 0;
@@ -137,6 +139,7 @@ export function mountPresent(env) {
       // Model-swap only when the needed stage model is loaded (avoid flicker between fallback and model).
       const v = syncView(e.id, () => (e.boss ? buildBoss(e) : buildEnemy(e)), viewKey(e));
       const o = v.obj, u = o.userData;
+      if (creatureDead(e, v)) continue; // its death animation (creatureAnim.js) owns the body from here
       const ex = lerp(e.prevPos.x, e.pos.x, alpha), ey = lerp(e.prevPos.y, e.pos.y, alpha), ez = lerp(e.prevPos.z, e.pos.z, alpha);
       o.position.set(ex, ey, ez);
       // bosses turn smoothly on screen (an angular ease toward the sim's facing)
@@ -153,7 +156,6 @@ export function mountPresent(env) {
       // scale: pop in while spawning, wobble when staggered
       let sc = e.boss ? 1 : e.scale;
       if (e.state === 'spawning') sc *= Math.min(1, 0.2 + e.stateT / 0.8);
-      if (e.dead) sc = 0.01;
       o.scale.setScalar(sc);
       o.rotation.z = e.state === 'stagger' ? Math.sin(now * 0.04) * 0.12 : 0;
       if (u.weak && !e.boss) {
@@ -166,44 +168,7 @@ export function mountPresent(env) {
       if (u.prop) u.prop.rotation.y += fdt * 40;
       if (u.shadow) { u.shadow.position.y = 0.02 - ey / Math.max(0.05, sc); u.shadow.visible = !ENEMY_DEFS[e.type]?.flying || ey < 10; }
       const spd = Math.hypot(e.vel.x, e.vel.z);
-      if (u.char) {
-        const ch = u.char;
-        if (u.clipsOnly) { /* clip layer drives every state (below) */ }
-        else if (!e.boss) {
-          if (e.state === 'stagger') ch.play('stun');
-          else if (e.state === 'attack') ch.play(e.type === 'bigObama' ? 'castBig' : 'cast', { speed: e.type === 'midget' ? 1.8 : 1.2 });
-          else if (e.ai.shooting) ch.play('cast', { speed: 1.4 });
-          else if (ENEMY_DEFS[e.type].flying) ch.play(ch.has('jump') ? 'jump' : 'idle', { speed: 0.8 });
-          else if (spd > 0.6) { ch.play('run'); ch.setSpeed(Math.min(2.2, Math.max(0.6, spd / 4.5))); }
-          else ch.play('idle');
-        } else {
-          const act = e.boss.action.id;
-          const map = e.type === 'dragon' ? {} : BOSSES[e.type].ai === 'mega'
-            ? { intro: 'victory', transition: 'hit', chase: 'run', charge: e.boss.action.t < 0.8 ? 'castBig' : 'run', stunned: 'stun', slam: 'jump', volley: 'castBig', summon: 'victory', melee: 'castBig', missiles: 'cast' }
-            : { intro: 'victory', transition: 'hit', drift: 'idle', ring: 'cast', fan: 'cast', spiral: 'cast', taxBolts: 'castBig', spiralRing: 'castBig', teleport: 'castBig' };
-          const clip = map[act] || 'idle';
-          // longer blends between clips; the run plays at the pace the boss actually moves
-          const runPace = Math.min(1.8, Math.max(0.6, spd / Math.max(1, BOSSES[e.type].speed || 4.5)));
-          ch.play(clip, { fade: 0.3, speed: act === 'charge' && e.boss.action.t >= 0.8 ? 1.8 : clip === 'run' ? runPace : 1 });
-        }
-        if (!u.clipsOnly) ch.update(fdt);
-        // authored clip for this frame (bossClips.js), decided first so the procedural rig can hold still under it
-        let want = null;
-        if (u.clips && e.boss) {
-          const a = e.boss.action;
-          want = bossClipWant({ type: e.type, action: a.id, actionT: a.t, variant: a.data.variant, data: a.data, speed: spd,
-            fitHeight: u.fitH, altitude: ey, def: BOSSES[e.type], phaseIdx: e.boss.phaseIdx, durations: u.clips.durations });
-        } else if (u.clips) {
-          const def = ENEMY_DEFS[e.type];
-          want = enemyClipWant({ type: e.type, state: e.state, ai: e.ai, def, speed: spd, fitHeight: def.height * (e.scale || 1), durations: u.clips.durations });
-        }
-        if (u.rig) u.rig.update(fdt, { moving: !!e.ai.moving, speed: spd, action: e.boss ? e.boss.action.id : null, actionT: e.boss ? e.boss.action.t : 0,
-          variant: e.boss ? e.boss.action.data.variant : null, altitude: ey, yaw: e.yaw, clipDriven: !!want });
-        if (u.clips) {
-          const w = u.clips.apply(fdt, want);
-          if (w > 0 && u.rig) { if (u.rig.post) u.rig.post(w); ch.root.position.y *= 1 - w; } // the clip carries its own hip bob
-        }
-      }
+      if (u.char) animateCreature(e, u, fdt, spd, ey);
       if (e.boss) {
         if (e.type === 'dragon') {
           const airborne = ey > 0.4;
@@ -226,9 +191,10 @@ export function mountPresent(env) {
           const fade = e.boss.fade ?? 1;
           o.visible = fade > 0.05;
           o.scale.setScalar(Math.max(0.05, fade));
-          u.weak.visible = u.aura.visible = u.auraFill.visible = !e.dead && fade > 0.05;
+          u.weak.visible = u.aura.visible = u.auraFill.visible = fade > 0.05;
         }
       }
+      u.am.sc = o.scale.x; // what a death would start from
     }
     // allies
     for (const a of state.allies) {
@@ -260,6 +226,7 @@ export function mountPresent(env) {
       else { o.scale.setScalar(h.radius * (0.4 + 0.6 * (h.t / h.ttl))); o.material.opacity = 0.7 * (1 - h.t / h.ttl); }
     }
     releaseUnseen();
+    updateCorpses(state, fdt);
 
     // instanced projectiles
     for (const k in inst) inst[k].n = 0;
