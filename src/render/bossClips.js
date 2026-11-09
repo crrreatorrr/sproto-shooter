@@ -8,6 +8,17 @@
 //   melee   - the sim swings at actionT === melee.windup; the clip's `impact` time maps exactly there.
 //   fireball (in flight) - the sim spawns a fireball every fly.shotEvery seconds; the clip's `release` time
 //             (mouth fully open) lands on each spawn.
+//
+// Speed thresholds (standing ↔ walking) take an optional `mem` object owned by the view: with it they have
+// hysteresis, so a character hovering around the threshold does not swap clips every frame.
+import { latch } from './animSelect.js';
+
+/** Is it moving? Plain `speed > threshold` without memory; with `s.mem`, on above +band and off below -band. */
+function moving(s, threshold, band) {
+  const v = s.speed || 0;
+  if (!s.mem) return v > threshold;
+  return (s.mem.moving = latch(!!s.mem.moving, v, threshold + band, threshold - band));
+}
 
 export const BOSS_CLIPS = {
   monster: {
@@ -74,7 +85,7 @@ export function enemyClipWant(s) {
   const spec = ENEMY_CLIPS[s.type] || {};
   const ai = s.ai || {}, def = s.def || {};
   const dur = (name) => clipLen(s, name);
-  if (s.state === 'stagger') return { clip: 'stun', blend: BLEND.attack };
+  if (s.state === 'stagger') return { clip: 'stun', restart: true, blend: BLEND.attack }; // from its first frame, every time
   if (spec.special && def.special) {
     const t = gunClipTime(ai, 'sp', def.special, spec.special.release);
     if (t !== null && t < dur(spec.special.clip)) return { clip: spec.special.clip, time: t, blend: BLEND.attack };
@@ -83,7 +94,7 @@ export function enemyClipWant(s) {
     const t = gunClipTime(ai, '', def.gun, spec.cast.release);
     if (t !== null && t < dur(spec.cast.clip) && (ai.shooting || (ai.doneT != null && ai.doneT < 0.4))) return { clip: spec.cast.clip, time: t, blend: BLEND.attack };
   }
-  if ((s.speed || 0) > 0.6 && spec.run) {
+  if (spec.run && moving(s, 0.6, 0.15)) {
     const clipSpeed = spec.run * (s.fitHeight || def.height || 1);
     return { clip: 'run', rate: Math.max(0.6, Math.min(2.4, s.speed / clipSpeed)), blend: BLEND.locomotion };
   }
@@ -106,7 +117,7 @@ function clipsOnlyWant(spec, s) {
   switch (s.action) {
     case 'intro': case 'transition': case 'summon':
       return { clip: spec.roar, time: Math.min(dur(spec.roar), t), blend: loco };
-    case 'stunned': return { clip: spec.stunned, blend: atk };
+    case 'stunned': return { clip: spec.stunned, restart: true, blend: atk };
     case 'slam': return { clip: spec.slam, time: Math.min(dur(spec.slam), t), blend: atk };
     case 'charge':
       if (t < spec.charge.telegraph) return { clip: spec.charge.start, time: dur(spec.charge.start) * (t / spec.charge.telegraph), blend: atk };
@@ -125,7 +136,7 @@ function clipsOnlyWant(spec, s) {
     const w = barrageClip(b, t, cfg.gap, shots, s.durations);
     if (w) return { ...w, blend: atk };
   }
-  if ((s.speed || 0) > 0.4 && spec.walk) {
+  if (spec.walk && moving(s, 0.4, 0.1)) {
     return { clip: spec.walk.clip, rate: Math.max(0.6, Math.min(2.4, s.speed / (spec.walk.speedPerHeight * H))), blend: loco };
   }
   return { clip: 'idle', blend: loco };
@@ -192,7 +203,7 @@ export function bossClipWant(s) {
     const m = spec.melee[s.variant || 'smash'] || spec.melee.smash || Object.values(spec.melee)[0];
     if (m) return { clip: m.clip, time: meleeClipTime(s.actionT, mel.windup, mel.recover, m.impact, clipLen(s, m.clip)), blend: BLEND.attack };
   }
-  if (spec.walk && WALK_ACTIONS.has(s.action) && (s.speed || 0) > 0.4) {
+  if (spec.walk && WALK_ACTIONS.has(s.action) && moving(s, 0.4, 0.1)) {
     const clipSpeed = spec.walk.speedPerHeight * (s.fitHeight || def.height || 1);
     return { clip: spec.walk.clip, rate: Math.max(0.6, Math.min(2.4, s.speed / clipSpeed)), blend: BLEND.locomotion };
   }
@@ -200,3 +211,73 @@ export function bossClipWant(s) {
 }
 
 const clipLen = (s, name) => (s.durations && s.durations[name]) || 1.5;
+
+// ---- Sproto Duel humanoid rigs on the mixer path (render/assets/characterInstance.js) ----
+/**
+ * Seconds into cast / cast_big at which the shot leaves the hand (Sproto Duel's clip library; Bitcoin Obama and The
+ * Midget have their own throws). Keyed by model id (data/stages.js CHARACTER_MODELS).
+ */
+export const CAST_RELEASE = { default: { cast: 0.45, castBig: 0.62 }, obama: { cast: 0.667, castBig: 0.9 }, midget: { cast: 0.733, castBig: 0.9 } };
+export const castRelease = (model) => CAST_RELEASE[model] || CAST_RELEASE.default;
+
+/**
+ * Firing clip time for a humanoid enemy's gun (sim/enemies.js enemyGun timers): the aim maps onto [0, release], and
+ * every shot of the burst kicks off again from the release frame, so a long burst never runs past the clip.
+ * null when the gun is neither aiming nor firing.
+ */
+export function burstClipTime(ai, gun, release) {
+  if (ai.aimT > 0) return release * (1 - Math.min(1, ai.aimT / Math.max(1e-3, gun.windup)));
+  if (ai.burstLeft > 0) return ai.burstLeft === gun.burst ? release : release + Math.max(0, gun.burstGap - Math.max(0, ai.burstT));
+  return null;
+}
+
+/**
+ * Clip time for a humanoid enemy's melee: the windup stretches so the clip's release frame lands on the tick the
+ * sim hits; the recovery then plays at its own pace but never slower than `minRate` (a long sim recovery ends on
+ * the clip's last frame instead of playing it in slow motion).
+ */
+export function strikeClipTime(t, windup, recover, impact, duration, minRate = 0.75) {
+  if (t <= windup) return impact * Math.max(0, t) / Math.max(1e-3, windup);
+  return Math.min(duration, impact + (t - windup) * Math.max(minRate, (duration - impact) / Math.max(0.05, recover)));
+}
+
+/**
+ * Campaign duel bosses (data/duelBosses.js) have no action machine in the sim: every `attackEvery` seconds, the
+ * tick `ai.atk` runs out, one random attack happens at once (sim/campaign/campaign.js tickDuelBoss) and its name
+ * only travels on the `bossAttack` event. So the windup cannot know the attack: the last DUEL.lead seconds are a
+ * generic cast timed so its release lands on that tick, and what follows depends on the attack that came out.
+ */
+export const DUEL = {
+  lead: 0.35,
+  // attack → the clip that carries it, and where in the clip the attack instant sits ('release' or the start)
+  attacks: {
+    bolt: 'cast', drone: 'cast', flash: 'cast',
+    blast: 'castBig', cloud: 'castBig', breath: 'castBig', slam: 'castBig', rugSlam: 'castBig',
+    summon: 'victory', fly: 'jump',
+  },
+  follow: { cast: 0.36, castBig: 0.6, victory: 1.0, jump: 0.55 }, // seconds shown after the attack instant
+};
+
+/**
+ * s = { atk: seconds until the next attack (ai.atk), every: seconds between attacks, attack: name of the last one
+ *       (null before the first), model, has(key), duration(key) }
+ * Writes { clip, time } into `out` and returns it, or returns null when the boss should just stand or run.
+ */
+export function duelBossWant(s, out = {}) {
+  const rel = castRelease(s.model);
+  const atk = s.atk == null ? Infinity : s.atk;
+  if (s.attack) {
+    const since = s.every - atk; // the timer was reset to `every` on the attack tick
+    let clip = DUEL.attacks[s.attack] || 'cast';
+    if (!s.has(clip)) clip = 'cast';
+    if (since >= 0 && since < DUEL.follow[clip] && s.has(clip)) {
+      const t = (clip === 'cast' || clip === 'castBig' ? rel[clip] : 0) + since;
+      if (t < s.duration(clip)) { out.clip = clip; out.time = t; return out; }
+    }
+  }
+  if (atk <= Math.min(DUEL.lead, rel.cast) && s.has('cast')) {
+    const t = rel.cast - atk; // release exactly when the timer runs out
+    if (t < s.duration('cast')) { out.clip = 'cast'; out.time = t; return out; }
+  }
+  return null;
+}
