@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { CHARACTER_MODELS } from '../../data/stages.js';
+import { createClipBlender } from './clipBlender.js';
 
-const CLIP = { idle: 'idle', run: 'run', cast: 'cast', castBig: 'cast_big', hit: 'hit', defeat: 'defeat', stun: 'stun', jump: 'jump', victory: 'victory', strafeL: 'strafe_l', strafeR: 'strafe_r' };
+const CLIP = { idle: 'idle', run: 'run', cast: 'cast', castBig: 'cast_big', hit: 'hit', defeat: 'defeat', stun: 'stun', jump: 'jump', victory: 'victory',
+  strafeL: 'strafe_l', strafeR: 'strafe_r', runBack: 'run_back' };
+// Loops that share a step cycle: switching between them keeps the step phase (and the smoothed rate).
+const LOCO = { run: 1, strafeL: 1, strafeR: 1, runBack: 1 };
+// Loops that simply carry on when asked for again while still fading out; every other clip restarts from 0.
+const CONTINUES = { idle: 1, ...LOCO };
 
 /**
- * An animated character: { root, play(name, opts), update(dt), setFlash(v), fitTo(height) }.
- * Materials are cloned per instance so hit flashes don't light up every copy.
+ * An animated character: { root, play(key, opts), setSpeed(rate), seek(time), update(dt), reset(), setTint(), fitTo(height) }.
+ * Materials are cloned per instance so hit flashes don't light up every copy. Playback and blending: clipBlender.js.
  */
 export function instantiateCharacter(model, stage, fitHeight, control) {
   const path = CHARACTER_MODELS[model][stage - 1];
@@ -24,33 +30,26 @@ export function instantiateCharacter(model, stage, fitHeight, control) {
   });
   const root = new THREE.Group();
   root.add(inner);
-  const fit = (h) => { const s = h / t.height; inner.scale.setScalar(s); inner.position.y = -t.minY * s; };
+  let fitScale = 1;
+  const fit = (h) => { fitScale = h / t.height; inner.scale.setScalar(fitScale); inner.position.y = -t.minY * fitScale; };
   fit(fitHeight);
   const mixer = new THREE.AnimationMixer(inner);
-  const actions = {};
+  const byKey = {};
   for (const [k, name] of Object.entries(CLIP)) {
-    const clip = t.clips.find((c) => c.name.toLowerCase() === name) || t.clips.find((c) => c.name.toLowerCase().includes(name));
-    if (clip) actions[k] = mixer.clipAction(clip);
+    byKey[k] = t.clips.find((c) => c.name.toLowerCase() === name) || t.clips.find((c) => c.name.toLowerCase().includes(name));
   }
-  let current = null, flash = -1, released = false;
+  const blend = createClipBlender(mixer, byKey, { loco: LOCO, continues: CONTINUES });
+  let flash = -1, released = false;
+
   return {
     root, model, stage, path,
     clips: t.clips, // raw clips, for layers that drive them directly (clipLayer.js)
-    has: (k) => !!actions[k],
-    play(k, { fade = 0.15, once = false, speed = 1, restart = false } = {}) {
-      const a = actions[k] || actions.idle;
-      if (!a) return;
-      a.timeScale = speed;
-      if (current === a && !restart) return;
-      a.reset();
-      a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
-      a.clampWhenFinished = once;
-      a.play();
-      if (current && current !== a) current.crossFadeTo(a, fade, false);
-      current = a;
-    },
-    setSpeed(s) { if (current) current.timeScale = s; },
-    update(dt) { mixer.update(dt); },
+    has: blend.has, duration: blend.duration, current: blend.current, weight: blend.weight,
+    /** Ground speed (m/s at this instance's fitted size, before the view's own scale) the clip was authored for; 0 = unknown. */
+    groundSpeed: (k) => { const c = blend.clip(k); return c && c.groundSpeed ? c.groundSpeed * fitScale : 0; },
+    play: blend.play, setSpeed: blend.setSpeed, seek: blend.seek, update: blend.update,
+    /** Back to a fresh idle with no fades in flight and the bind pose restored (a pooled view handed to a new enemy). */
+    reset() { blend.stop(); blend.play('idle'); },
     setFlash(v) {
       if (v === flash) return;
       flash = v;
