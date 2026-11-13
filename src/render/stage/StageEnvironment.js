@@ -118,12 +118,13 @@ export function mountStage(env) {
       bounce.color.setHex(0xbbd7e1);
     }
     if (skyTex && (bazaar || skyline || underworks || roof || moonlit || caldera)) {
-      skyTex.offset.y = bazaar ? -.018 : skyline ? -.088 : underworks ? .035 : moonlit ? -.036 : caldera ? .057 : -.098;
+      skyTex.offset.y = bazaar ? -.018 : skyline ? -.088 : underworks ? .035 : moonlit ? -.036 : caldera ? -.037 : -.098;
       if (bazaar || skyline || roof || moonlit || caldera) {
         skyTex.wrapS = THREE.RepeatWrapping;
         const skylineOffset = { S1: .09, S2: .195, S3: -.17, S4: .275 };
+        const calderaOffset = { S1: .17, S2: .26, S3: .21, S4: .13 };
         skyTex.offset.x = skyline ? (skylineOffset[sectionId] ?? skylineOffset.S1)
-          : bazaar ? (showroom ? -.13 : .04) : moonlit ? .208 : caldera ? .204 : .185;
+          : bazaar ? (showroom ? -.13 : .04) : moonlit ? .208 : caldera ? (calderaOffset[sectionId] ?? calderaOffset.S1) : .185;
         skyTex.needsUpdate = true;
       }
     }
